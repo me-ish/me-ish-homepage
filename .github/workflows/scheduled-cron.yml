@@ -1,0 +1,72 @@
+# Vercel 以外へ移したあとの定期処理（vercel.json の crons と同じ時刻・同じ URL）。
+# リポジトリ変数 CRON_BASE_URL（例: https://www.me-ish.art）が空のあいだは何もしない。
+# Vercel の cron と二重に動かさないため、切り替えの日に CRON_BASE_URL を入れ、vercel.json の crons を外す。
+# 手順は docs/hosting/cloud-run-migration.md。
+name: Scheduled cron
+
+on:
+  schedule:
+    # 時刻は UTC（vercel.json と同じ）。GitHub の都合で数分〜数十分遅れることがある。
+    - cron: '0 0 * * *'       # payout-reminder
+    - cron: '59 14 28-31 * *' # close-monthly-payout（月末かどうかは処理側で判定）
+    - cron: '20 0 * * *'      # natori-payment-expiry
+    - cron: '40 0 * * *'      # natori-anonymize
+  workflow_dispatch:
+    inputs:
+      job:
+        description: '手動で動かす処理'
+        required: true
+        type: choice
+        options:
+          - natori-payment-expiry
+          - natori-anonymize
+          - payout-reminder
+          - close-monthly-payout
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scheduled-cron-${{ github.event.schedule || inputs.job }}
+  cancel-in-progress: false
+
+jobs:
+  call:
+    name: Call cron endpoint
+    runs-on: ubuntu-latest
+    if: ${{ vars.CRON_BASE_URL != '' }}
+    timeout-minutes: 5
+    steps:
+      - name: Pick endpoint
+        id: pick
+        env:
+          SCHEDULE: ${{ github.event.schedule }}
+          MANUAL_JOB: ${{ inputs.job }}
+        run: |
+          case "$SCHEDULE" in
+            '0 0 * * *') job=payout-reminder ;;
+            '59 14 28-31 * *') job=close-monthly-payout ;;
+            '20 0 * * *') job=natori-payment-expiry ;;
+            '40 0 * * *') job=natori-anonymize ;;
+            *) job="$MANUAL_JOB" ;;
+          esac
+          case "$job" in
+            payout-reminder|close-monthly-payout|natori-payment-expiry|natori-anonymize) ;;
+            *) echo "unknown job: $job" >&2; exit 1 ;;
+          esac
+          echo "job=$job" >> "$GITHUB_OUTPUT"
+
+      - name: Call
+        env:
+          BASE_URL: ${{ vars.CRON_BASE_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          JOB: ${{ steps.pick.outputs.job }}
+        run: |
+          if [ -z "$CRON_SECRET" ]; then echo "CRON_SECRET is not set" >&2; exit 1; fi
+          # 応答の本文は件数だけで個人情報は含まないが、念のためログには HTTP の結果だけ出す。
+          status=$(curl -sS -o /tmp/cron-body.json -w '%{http_code}' --max-time 120 \
+            -H "Authorization: Bearer ${CRON_SECRET}" \
+            -H "User-Agent: me-ish-scheduled-cron" \
+            "${BASE_URL%/}/api/cron/${JOB}")
+          echo "${JOB}: HTTP ${status}"
+          if [ "$status" -lt 200 ] || [ "$status" -ge 300 ]; then exit 1; fi
