@@ -27,7 +27,8 @@ export function parseCaseWorkspaceLocation(search: string, today = "2026-10-20")
     // Only the case list has the turn chips and opens on the staff's own turn; schedule and mail show every case.
     filter: parsedEntry !== "cases" ? "all" : filter === "staff" || filter === "client" || filter === "completed" || filter === "all" ? filter : caseDefaultFilter(parsedEntry),
     source:p.get("source")==="inquiries"||p.get("source")==="estimate"?p.get("source") as "inquiries"|"estimate":"all",
-    // 「default」は納期が近い順（トークは新しい順）。「received」が以前の受付順。古い sort=due のリンクも納期順のまま開く。
+    // 「default」は納期が近い順（トークは新しい順）。古い sort=due のリンクも納期順のまま開く。
+    // 「received」は読み込んだ順のまま（一覧には受付日時が無いので画面の選択肢には出さない）。
     sort:p.get("sort")==="due"||p.get("sort")==="received"||p.get("sort")==="priority"?p.get("sort") as "due"|"received"|"priority":"default",
     utility:p.get("utility")==="settings"||p.get("utility")==="estimate"||p.get("utility")==="pages"?p.get("utility") as "settings"|"estimate"|"pages":"none",
     intakeFilter:["attention","rough-ok","ended","inquiry","estimating","quoted","awaiting_payment"].includes(p.get("intakeFilter")??p.get("filter")??"")?(p.get("intakeFilter")??p.get("filter")) as CaseWorkspaceLocation["intakeFilter"]:"all",
