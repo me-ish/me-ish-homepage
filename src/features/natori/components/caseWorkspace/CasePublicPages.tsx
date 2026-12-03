@@ -12,7 +12,7 @@ export function CasePublicPages({ portfolioHref, linksHref }: { portfolioHref: s
     { title: "ポートフォリオ", description: "お客さんが最初に見るページ", icon: Palette, viewHref: portfolioHref, editHref: "/natori/portfolio/edit" },
     { title: "リンク集", description: "SNSや各ページへの入口", icon: Link2, viewHref: linksHref, editHref: "/natori/links/edit" },
   ];
-  return <div className="space-y-3">
+  return <div className="max-w-2xl space-y-3">
     {pages.map(page => <article key={page.title} className={look.card}>
       <div className="flex items-center gap-3">
         <span aria-hidden="true" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-pink-50 text-pink-800"><page.icon size={20} /></span>

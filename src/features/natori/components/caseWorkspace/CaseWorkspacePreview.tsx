@@ -31,7 +31,7 @@ import {caseStepForSection,deriveCaseSteps} from "../../lib/caseSteps";
 import {workspaceLook as look} from "../../constants/workspaceLook";
 import {CaseStageIcon} from "./CaseStageIcon";
 import {caseTodayDue,type CaseTodayDue} from "../../lib/caseTodayList";
-import {CalendarDays, ChevronRight, Clock, Globe, LayoutList, MessageCircle, MoreHorizontal, type LucideIcon} from "lucide-react";
+import {CalendarDays, ChevronRight, Clock, Globe, LayoutList, MessageCircle, MoreHorizontal, Search, type LucideIcon} from "lucide-react";
 
 export type CasePreviewLoader = (mode: CaseWorkspaceLocation["mode"], signal: AbortSignal) => Promise<readonly CaseWorkspaceRecord[]>;
 const entries: Record<CaseEntry,string> = { cases: "案件", schedule: "予定", notifications: "トーク" };
@@ -77,7 +77,9 @@ export function CaseWorkspacePreview({ load, loadDetail, application=false, entr
   useEffect(()=>{setOverviewPart(null);},[nav.projectId,nav.section]);
   const heading=useRef<HTMLHeadingElement>(null);
   const workHeading=useRef<HTMLHeadingElement>(null),focusedCase=useRef<string|null>(null);
-  const [searchOpen]=useState(()=>!!nav.query||nav.sort!=="default"||nav.source!=="all"||nav.intakeFilter!=="all");
+  const searchInput=useRef<HTMLInputElement>(null);
+  // PCの一覧は、最初に開いたときだけ一番上の案件を右に出す（空の「選んでください」を見せない）。
+  const autoOpened=useRef<string|null|false>(null),skipFocus=useRef<string|null>(null);
   const listPositions=useRef(new Map<string,number>());
   const entryPositions=useRef(new Map<CaseEntry,CaseWorkspaceLocation>());
   const restoredFocus=useRef<string>(undefined);
@@ -145,6 +147,7 @@ export function CaseWorkspacePreview({ load, loadDetail, application=false, entr
     return()=>controller.abort();
   },[loadDetail,nav.projectId,reload,rejectAccess]);
   const move=(next:CaseWorkspaceLocation,replace=false)=>{
+    skipFocus.current=null;
     if(nav.entry===next.entry&&(nav.query!==next.query||nav.filter!==next.filter||nav.date!==next.date||nav.month!==next.month||nav.sort!==next.sort||nav.source!==next.source||nav.intakeFilter!==next.intakeFilter))next={...next,page:1,noticePage:1};
     if(hasDraft&&(nav.projectId!==next.projectId||hasUtilityDraft&&next.utility!==nav.utility||hasEventDraft&&(next.date!==nav.date||next.entry!==nav.entry))&&!window.confirm("書きかけの内容があります。このページを離れますか？"))return;
     if(nav.entry!==next.entry)entryPositions.current.set(nav.entry,nav);
@@ -167,6 +170,8 @@ export function CaseWorkspacePreview({ load, loadDetail, application=false, entr
     if(restoredFocus.current===focusKey)return;
     restoredFocus.current=focusKey;
     // Moving between steps of the same case keeps the reader at the opened step.
+    // 自動で右に開いた案件では、フォーカスを一覧から奪わない。
+    if(nav.projectId&&skipFocus.current===nav.projectId){focusedCase.current=`${nav.projectId}:${selected?.id}`;return;}
     if(nav.projectId){if(focusedCase.current===`${nav.projectId}:${selected?.id}`&&workHeading.current)workHeading.current.focus();else heading.current?.focus();focusedCase.current=`${nav.projectId}:${selected?.id}`;}
     else focusedCase.current=null;
     if(nav.projectId)return;
@@ -193,11 +198,33 @@ export function CaseWorkspacePreview({ load, loadDetail, application=false, entr
   const talkOf=(row:CaseWorkspaceRecord)=>caseKnown(row.display.conversation)??talkPreviews.get(row.id)??null;
   // 見積もりを送っただけでメッセージが無い案件も、送った時刻で並べる。
   const talkAtOf=(row:CaseWorkspaceRecord)=>[talkOf(row)?.latestAt??"",caseQuoteSentAt(row)??""].sort().reverse()[0];
-  const visible=rows.filter(row=>matchesCaseEntry(row,nav,plansReady?plans:null,today)).sort((a,b)=>nav.entry==="notifications"&&nav.sort==="default"?talkAtOf(b).localeCompare(talkAtOf(a))||a.id.localeCompare(b.id):nav.sort==="due"?(a.registeredDueDate??"9999").localeCompare(b.registeredDueDate??"9999")||a.id.localeCompare(b.id):nav.sort==="priority"?(casePriority(b,plansReady?plans:null,today)?.score??-1)-(casePriority(a,plansReady?plans:null,today)?.score??-1)||a.id.localeCompare(b.id):0);
+  const visible=rows.filter(row=>matchesCaseEntry(row,nav,plansReady?plans:null,today)).sort((a,b)=>nav.entry==="notifications"&&nav.sort==="default"?talkAtOf(b).localeCompare(talkAtOf(a))||a.id.localeCompare(b.id):nav.sort==="due"||nav.sort==="default"?(a.registeredDueDate??"9999").localeCompare(b.registeredDueDate??"9999")||a.id.localeCompare(b.id):nav.sort==="priority"?(casePriority(b,plansReady?plans:null,today)?.score??-1)-(casePriority(a,plansReady?plans:null,today)?.score??-1)||a.id.localeCompare(b.id):0);
   const pages=Math.max(1,Math.ceil(visible.length/50)),pageRows=visible.slice((nav.page-1)*50,nav.page*50);
   const entryLocation=(entry:CaseEntry):CaseWorkspaceLocation=>({...(entry===nav.entry?nav:entryPositions.current.get(entry)??{...nav,query:"",filter:caseDefaultFilter(entry),selectedId:null,noticeId:null,page:1,noticePage:1}),entry,utility:"none",projectId:null,section:"overview"});
   const open=(id:string):CaseWorkspaceLocation=>({...nav,utility:"none",projectId:id,selectedId:id,noticeId:null,historyPage:1,section:nav.source==="estimate"?"transaction":deriveCaseGuidance(rows.find(r=>r.id===id)!).primary.section});
   const back={...nav,projectId:null,section:"overview" as const};
+  const firstVisibleId=visible[0]?.id??null;
+  useEffect(()=>{
+    if(autoOpened.current!==null||pending||records===null)return;
+    const wide=typeof window.matchMedia==="function"&&window.matchMedia("(min-width: 1024px)").matches;
+    if(!wide||nav.entry!=="cases"||nav.projectId||nav.utility!=="none"||!firstVisibleId){autoOpened.current=false;return;}
+    autoOpened.current=firstVisibleId;
+    move(open(firstVisibleId),true);
+    skipFocus.current=firstVisibleId;
+  // move/open are rebuilt every render; the ref makes this run once per page load.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[pending,records,nav.entry,nav.projectId,nav.utility,firstVisibleId]);
+  useEffect(()=>{
+    const onKey=(event:KeyboardEvent)=>{
+      if(event.key!=="/"||event.metaKey||event.ctrlKey||event.altKey)return;
+      const target=event.target as HTMLElement|null;
+      if(target&&(target.isContentEditable||/^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)))return;
+      const input=searchInput.current;
+      if(!input||input.offsetParent===null)return;
+      event.preventDefault();input.focus();
+    };
+    document.addEventListener("keydown",onKey);return()=>document.removeEventListener("keydown",onKey);
+  },[]);
   // A utility link (e.g. back from 実績) must not leave a blank page where that utility cannot be shown.
   const utilityOpen=nav.utility!=="none"&&(application?entryTools:nav.utility==="pages");
   const pagesTab=!application||entryTools,pagesLocation:CaseWorkspaceLocation={...nav,utility:"pages",projectId:null,section:"overview"};
@@ -207,6 +234,7 @@ export function CaseWorkspacePreview({ load, loadDetail, application=false, entr
   const DUE_TONE: Record<CaseTodayDue["tone"], string> = {
     overdue: "bg-[#FF3B30]/10 text-[#D70015]",
     soon: "bg-[#FF9500]/15 text-[#C93400]",
+    near: "bg-amber-100 text-amber-900",
     later: "bg-sky-50 text-sky-800",
     none: "bg-[#F2F2F7] text-[#6E6E73]",
   };
@@ -265,10 +293,17 @@ export function CaseWorkspacePreview({ load, loadDetail, application=false, entr
             {nav.entry==="cases"&&application&&entryTools&&personalEventsEnabled&&!publicAcceptanceTarget(true)&&!readOnly?<CaseRegistration today={today} onChanged={()=>setReload(v=>v+1)} onDraftChange={setHasRegistrationDraft} onOpen={id=>{const next={...nav,entry:"cases" as const,projectId:id,selectedId:id,section:"overview" as const};move(next);setReload(v=>v+1);}}/>:null}</div>
           {nav.entry==="cases"?<div role="group" aria-label="対応で絞り込む" className={`mb-3 overflow-x-auto ${look.segments}`}>{CASE_FILTER_CHIPS.map(([value,label])=><button key={value} type="button" aria-pressed={nav.filter===value} onClick={()=>move({...nav,filter:value})}
             className={`min-h-8 flex-1 shrink-0 whitespace-nowrap rounded-[8px] px-2 text-[13px] font-semibold lg:text-[12px] ${ui.focusRing} ${nav.filter===value?look.segmentOn:look.segmentOff}`}>{label}{records!==null?<span className={`ml-1 font-normal ${look.muted}`}>{rows.filter(row=>matchesCaseEntry(row,{...nav,filter:value},plansReady?plans:null,today)).length}</span>:null}</button>)}</div>:null}
-          <details open={searchOpen} className={`mb-4 ${look.row}`}><summary className="cursor-pointer px-4 py-3 text-[13px] text-[#6E6E73]">検索・並び替え</summary><div className="space-y-3 px-3 pb-3">          <label className="block text-xs font-semibold text-zinc-600">案件を検索<input type="search" value={nav.query} onChange={e=>move({...nav,query:e.target.value},true)} placeholder="案件名かお客さんの名前" className="mt-1 block h-11 w-full rounded-xl border border-zinc-300 bg-white px-3 text-sm" /></label>
-            <label className="block text-xs font-semibold text-zinc-600">案件の並び<select className="mt-1 h-11 w-full rounded-xl border px-3" value={nav.sort} onChange={e=>move({...nav,sort:e.target.value as CaseWorkspaceLocation["sort"]})}><option value="default">受付順</option><option value="due">納期が近い順</option><option value="priority">急ぎの順</option></select></label>
+          {/* 検索はいつも見えるところに置く。PCでは「/」キーでここへ移る。 */}
+          <div className="mb-4 space-y-2">
+            <div className="flex items-center gap-2">
+              <label className="relative min-w-0 flex-1"><span className="sr-only">案件を検索</span>
+                <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#8E8E93]" strokeWidth={2.2}/>
+                <input ref={searchInput} type="search" value={nav.query} onChange={e=>move({...nav,query:e.target.value},true)} placeholder="案件・お客さん" className={`block h-10 w-full rounded-xl border border-black/[0.06] bg-white pl-9 pr-9 text-[15px] placeholder:text-[#8E8E93] lg:text-sm ${ui.focusRing}`} />
+                <kbd aria-hidden="true" className="pointer-events-none absolute right-2.5 top-1/2 hidden -translate-y-1/2 rounded border border-[#D1D1D6] px-1.5 font-sans text-[11px] leading-4 text-[#8E8E93] lg:block">/</kbd></label>
+              {nav.entry!=="notifications"?<label className="shrink-0"><span className="sr-only">案件の並び</span><select className={`h-10 rounded-xl border border-black/[0.06] bg-white px-2 text-[13px] font-semibold text-[#3C3C43] ${ui.focusRing}`} value={nav.sort==="due"?"default":nav.sort} onChange={e=>move({...nav,sort:e.target.value as CaseWorkspaceLocation["sort"]})}><option value="default">納期が近い順</option><option value="received">受付順</option><option value="priority">急ぎの順</option></select></label>:null}
+            </div>
             {nav.source!=="all"||nav.intakeFilter!=="all"?<><p className="text-xs">{nav.source==="inquiries"?"問い合わせの一覧から開いています。":nav.source==="estimate"?"見積の一覧から開いています。":"問い合わせの条件で絞り込んでいます。"}</p><label className="block text-xs font-semibold">問い合わせの絞り込み<select className={ui.input} value={nav.intakeFilter} onChange={e=>move({...nav,intakeFilter:e.target.value as CaseWorkspaceLocation["intakeFilter"]})}><option value="all">すべて</option><option value="attention">対応・確認が必要</option><option value="rough-ok">ラフOKをもらった</option><option value="ended">見送り・保管</option><option value="inquiry">相談受付</option><option value="estimating">見積下書き</option><option value="quoted">見積を出した</option><option value="awaiting_payment">支払い待ち</option></select></label></>:null}
-          </div></details>
+          </div>
           <div className="mb-4 space-y-3">
             {nav.entry==="schedule"?<><CaseMonthPicker nav={nav} records={rows.filter(row=>!caseShelved(row))} available={!pending&&!failed&&records!==null} onChange={move} plans={plansReady?plans:null} today={today} events={entryTools&&personalEventsEnabled?eventsReady?personalEvents:null:undefined}/></>:null}
           </div>
@@ -279,14 +314,15 @@ export function CaseWorkspacePreview({ load, loadDetail, application=false, entr
             {([["client","お客さんの番"],["other","そのほか"]] as const).map(([group,label])=>{const items=pageRows.filter(row=>{const who=caseTurn(deriveCaseGuidance(row));return group==="client"?who==="client":who!=="staff"&&who!=="client";});
               return items.length?<section key={group} aria-label={label}><h2 className={`mb-1.5 mt-6 ${look.groupLabel}`}>{label}（{items.length}件）</h2><div className={look.group}>{items.map(caseRow)}</div></section>:null;})}
           </>:nav.entry==="notifications"?pageRows.length?<div className={look.group}>{pageRows.map(talkRow)}</div>:null:pageRows.length?<div className={look.group}>{pageRows.map(caseCard)}</div>:null}
-            {pending && records===null?<p className="p-4 text-sm text-zinc-600">読み込み中…</p>:!failed&&visible.length===0?<p className={`${look.card} text-sm ${look.muted}`}>{nav.entry==="notifications"?"まだトークのある案件はありません。":"この条件の案件はありません。"}</p>:null}
+            {pending && records===null?<div><p className="sr-only">読み込み中…</p><div aria-hidden="true" className={look.group}>{[0,1,2].map(i=><div key={i} className="flex min-h-14 items-center gap-3 px-4 py-3"><span className="h-9 w-9 shrink-0 animate-pulse rounded-[10px] bg-[#E5E5EA] motion-reduce:animate-none"/><span className="flex-1 space-y-2"><span className="block h-3.5 w-2/3 animate-pulse rounded bg-[#E5E5EA] motion-reduce:animate-none"/><span className="block h-3 w-5/6 animate-pulse rounded bg-[#F2F2F7] motion-reduce:animate-none"/></span></div>)}</div></div>:!failed&&visible.length===0?<p className={`${look.card} text-sm ${look.muted}`}>{nav.entry==="notifications"?"まだトークのある案件はありません。":"この条件の案件はありません。"}</p>:null}
             {!pending&&!failed&&records!==null&&(pages>1||nav.page>1)?<nav aria-label="案件のページ" className="flex flex-wrap items-center gap-2 text-xs"><span>{nav.page} / {pages}ページ</span><button className={ui.btnSecondary} disabled={nav.page<=1} onClick={()=>move({...nav,page:nav.page-1})}>前の案件</button><button className={ui.btnSecondary} disabled={nav.page>=pages} onClick={()=>move({...nav,page:nav.page+1})}>次の案件</button>{nav.page>pages?<button className={ui.btnSecondary} onClick={()=>move({...nav,page:1})}>一覧が変わりました。最初のページへ</button>:null}</nav>:null}
           </div>
         </aside>
         <main className={`${!nav.projectId?"hidden lg:block":""} min-w-0`}>
           {loadDetail&&nav.projectId&&detail?.error&&detail.error!=="not_found"?<p role="alert" className="mb-3 text-sm text-amber-900">この案件の最新の内容を読み込めませんでした。ページを読み込み直してください。</p>:null}
           {selected&&guidance?<>
-            <div className="mb-4">{link(back,`← ${nav.entry==="schedule"?`${caseDate(nav.date,today)}の予定`:entries[nav.entry]}へ戻る`,`${ui.btnLink} min-h-11`)}</div>
+            {/* PCでは左に一覧が出ているので「戻る」は要らない。 */}
+            <div className="mb-4 lg:hidden">{link(back,`← ${nav.entry==="schedule"?`${caseDate(nav.date,today)}の予定`:entries[nav.entry]}へ戻る`,`${ui.btnLink} min-h-11`)}</div>
             <section className="mb-5 pb-1" aria-label="案件の共通案内">
               <h1 ref={heading} tabIndex={-1} className={`${look.largeTitle} text-[26px] outline-none`}>{selected.title}</h1>
               <p className={`mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm ${look.muted}`}><span>{selected.clientLabel} · {selected.registeredDueDate?`納期の目安 ${caseDate(selected.registeredDueDate,today)}`:"納期なし"}</span>{dueBadge(selected)}</p>
@@ -318,7 +354,7 @@ export function CaseWorkspacePreview({ load, loadDetail, application=false, entr
             {selectedFailed?<p className="mb-5 text-xs leading-5 text-zinc-500">{caseTime(selected.model.checkedAt)}に読み込んだ内容です</p>:null}
             {guidance.unknown.some(item=>!item.startsWith("要確認："))&&!chatOnly?<div className="mb-5 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950"><p className="font-semibold">読み込めなかった記録があります</p><ul className="mt-1 space-y-1">{guidance.unknown.filter(item=>!item.startsWith("要確認：")).map(item=><li key={item}>{item}</li>)}</ul></div>:null}
           </>:nav.projectId?<div className={ui.card}><h1 ref={heading} tabIndex={-1} className="font-semibold outline-none">{selectedPending?"読み込み中":selectedFailed&&detail?.error!=="not_found"?"案件を読み込めませんでした":"この案件は見つかりませんでした"}</h1><p className="mt-3 text-sm text-zinc-600">{link(back,"一覧へ戻る",ui.btnLink)}</p></div>
-            :<div className="grid min-h-[480px] place-content-center rounded-2xl bg-white p-8 text-center"><h2 className={`text-xl ${look.title}`}>案件を選んでください</h2><p className={`mt-3 text-sm leading-7 ${look.muted}`}>左の一覧から選ぶと、ここに次にやることが出ます。</p></div>}
+            :<div className="grid min-h-[320px] place-content-center rounded-2xl border-2 border-dashed border-black/[0.08] p-8 text-center"><h2 className={`text-[17px] ${look.title}`}>{pending&&records===null?"読み込み中…":nav.entry==="cases"&&records!==null&&visible.length===0?"ここに出す案件はありません":"案件を選んでください"}</h2>{pending&&records===null?null:<p className={`mt-2 text-sm leading-6 ${look.muted}`}>左の一覧から選ぶと、ここに次にやることが出ます。</p>}</div>}
         </main>
       </div>
     </div>

@@ -24,7 +24,7 @@ const stepList = () => within(screen.getByRole("region", { name: "案件の段�
 
 it("searches the complete collection beyond page one and retains the selected page",async()=>{
  const many=Array.from({length:121},(_,n)=>({...records[0],id:`extra-${n}`,title:`架空大量案件${String(n).padStart(3,"0")}`}));
- render(<CaseWorkspacePreview load={async()=>many} initialSearch="?entry=cases&page=3"/>);
+ render(<CaseWorkspacePreview load={async()=>many} initialSearch="?entry=cases&sort=received&page=3"/>);
  const target=await screen.findByRole("link",{name:/架空大量案件120/});fireEvent.click(target);
  expect(screen.getByRole("heading",{name:"架空大量案件120"})).toBeTruthy();
  fireEvent.click(screen.getByRole("link",{name:"← 案件へ戻る"}));expect(window.location.search).toContain("page=3");
